@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AnimeStream — Public GogoAnime Mirror</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Segoe UI,system-ui,-apple-system,Roboto,"Helvetica Neue",Arial;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);min-height:100vh;color:#fff}
+  .container{max-width:1200px;margin:0 auto;padding:28px}
+  header{text-align:center;padding:36px 0}
+  h1{font-size:3rem;text-shadow:2px 2px 6px rgba(0,0,0,.25);margin-bottom:6px}
+  .tagline{opacity:.92}
+  .search-box{margin:28px 0;text-align:center}
+  #searchInput{width:100%;max-width:720px;padding:16px 22px;font-size:16px;border-radius:50px;border:0;outline:0;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+  .loading{ text-align:center;padding:36px;font-size:1.05rem }
+  .anime-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:20px;margin-top:28px}
+  .anime-card{background:rgba(255,255,255,.06);border-radius:12px;overflow:hidden;cursor:pointer;transition:transform .18s,box-shadow .18s}
+  .anime-card:hover{transform:translateY(-8px);box-shadow:0 10px 22px rgba(0,0,0,.18)}
+  .anime-card img{width:100%;height:280px;object-fit:cover;display:block}
+  .anime-info{padding:12px}
+  .anime-title{font-weight:700;font-size:1rem;margin-bottom:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .anime-meta{font-size:.9rem;opacity:.85}
+  .error{background:rgba(255,0,0,.12);padding:18px;border-radius:10px;text-align:center;margin:18px 0}
+  .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:9999;overflow:auto}
+  .modal.active{display:block}
+  .modal-content{max-width:920px;margin:48px auto;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);border-radius:12px;padding:22px;position:relative;color:#fff}
+  .close-btn{position:absolute;right:14px;top:14px;font-size:26px;cursor:pointer;background:rgba(255,255,255,.12);width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+  .anime-detail{display:flex;gap:22px;margin-top:12px}
+  .anime-detail img{width:300px;height:420px;object-fit:cover;border-radius:8px}
+  .anime-description{flex:1}
+  .watch-btn{background:rgba(255,255,255,.95);color:#667eea;padding:10px 20px;border-radius:999px;border:0;font-weight:700;cursor:pointer;margin-top:12px}
+  .video-container{margin-top:18px}
+  iframe, video{width:100%;height:500px;border-radius:8px;border:0}
+  @media(max-width:780px){.anime-detail{flex-direction:column}.anime-detail img{width:100%;height:auto} iframe{height:320px}}
+</style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🎬 AnimeStream (GogoAnime Mirror)</h1>
+      <p class="tagline">Uses a public GogoAnime mirror for search & listings — playable when episode streams are returned by the API.</p>
+    </header>
+
+    <div class="search-box">
+      <input id="searchInput" placeholder="Search for anime (type 3+ chars) — powered by api-anime-rouge.vercel.app" />
+    </div>
+
+    <div id="content"><div class="loading">Loading popular anime...</div></div>
+    <div id="animeGrid" class="anime-grid" role="list"></div>
+  </div>
+
+  <div id="animeModal" class="modal" onclick="if(event.target===this) closeModal()">
+    <div class="modal-content">
+      <span class="close-btn" onclick="closeModal()">&times;</span>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+<script>
+/*
+  Uses public GogoAnime mirror:
+  Base: https://api-anime-rouge.vercel.app/gogoanime
+  (public mirror docs / examples exist online)
+  If you prefer a different mirror, change API_BASE below.
+*/
+const API_BASE = 'https://api-anime-rouge.vercel.app/gogoanime';
+
+function showError(message){
+  document.getElementById('animeGrid').innerHTML = `<div class="error">${message}</div>`;
+}
+
+function escapeHtml(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
+
+/* Normalize list responses from mirror */
+function displayAnime(list){
+  const grid = document.getElementById('animeGrid');
+  if(!list || list.length === 0){
+    grid.innerHTML = '<div class="error">No anime found</div>';
+    return;
+  }
+  grid.innerHTML = list.map(item => {
+    const id = item.id || item.animeUrl || item.slug || item.url || item.episodeId || item.name;
+    const title = item.name || item.title || item.animeTitle || item.name_en || 'Untitled';
+    const image = item.img || item.image || item.poster || item.thumbnail || 'https://via.placeholder.com/300x420?text=No+Image';
+    const meta = item.releasedYear || item.latestEp || item.status || '';
+    const safeId = String(id).replace(/'/g,"\\'");
+    return `
+      <div class="anime-card" role="listitem" onclick="showAnimeDetails('${safeId}')">
+        <img src="${image}" alt="${escapeHtml(title)}" onerror="this.src='https://via.placeholder.com/300x420?text=No+Image'"/>
+        <div class="anime-info">
+          <div class="anime-title">${escapeHtml(title)}</div>
+          <div class="anime-meta">${escapeHtml(meta)}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/* Load popular / top-airing (try endpoints in order) */
+async function loadPopular(){
+  document.getElementById('content').style.display = 'none';
+  document.getElementById('animeGrid').innerHTML = '<div class="loading">Loading popular anime...</div>';
+
+  const tries = [
+    `${API_BASE}/top-airing`,
+    `${API_BASE}/popular`,
+    `${API_BASE}/new-seasons`,
+  ];
+
+  for(const url of tries){
+    try{
+      const r = await fetch(url);
+      if(!r.ok) continue;
+      const json = await r.json();
+      if(Array.isArray(json) && json.length>0){
+        displayAnime(json);
+        return;
+      }
+      // sometimes wrapped object
+      if(json && (json.results||json.data||json.items)){
+        displayAnime(json.results||json.data||json.items);
+        return;
+      }
+    }catch(e){}
+  }
+
+  showError('Could not load popular anime from the public mirror. Try deploying to Vercel or use a different mirror.');
+  console.debug('Tried popular endpoints:', tries);
+}
+
+/* Search */
+let searchTimeout;
+document.getElementById('searchInput').addEventListener('input', (e) => {
+  clearTimeout(searchTimeout);
+  const q = e.target.value.trim();
+  if(q.length > 2) searchTimeout = setTimeout(()=> searchAnime(q), 400);
+  else if(q.length === 0) loadPopular();
+});
+
+async function searchAnime(q){
+  document.getElementById('animeGrid').innerHTML = '<div class="loading">Searching...</div>';
+  // api-anime-rouge expects "keyword" param
+  const url = `${API_BASE}/search?keyword=${encodeURIComponent(q)}&page=1`;
+  try{
+    const r = await fetch(url);
+    if(!r.ok) throw new Error('search failed');
+    const json = await r.json();
+    if(Array.isArray(json) && json.length>0) {
+      displayAnime(json);
+      return;
+    }
+    if(json && (json.results||json.data||json.items)) displayAnime(json.results||json.data||json.items);
+    else showError('No results');
+  }catch(err){
+    showError('Search error — mirror might be down.');
+    console.debug('Search URL tried:', url, err);
+  }
+}
+
+/* Show details — try multiple info/episodes endpoints, otherwise link to animeUrl */
+async function showAnimeDetails(id){
+  const modal = document.getElementById('animeModal');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.innerHTML = '<div class="loading">Loading details...</div>';
+  modal.classList.add('active');
+
+  // candidate endpoints that some mirrors expose
+  const tries = [
+    `${API_BASE}/anime/${encodeURIComponent(id)}`,
+    `${API_BASE}/episodes/${encodeURIComponent(id)}`,
+    `${API_BASE}/episode/${encodeURIComponent(id)}`,
+    `${API_BASE}/anime?animeId=${encodeURIComponent(id)}`,
+  ];
+
+  let found = null;
+  for(const url of tries){
+    try{
+      const r = await fetch(url);
+      if(!r.ok) continue;
+      const json = await r.json();
+      // If this returns an object with episodes or data
+      if(json && (json.episodes || json.data || Array.isArray(json))) {
+        found = { url, json };
+        break;
+      }
+    }catch(e){}
+  }
+
+  // If we didn't find details, attempt to use a simple "anime details" endpoint via search by id
+  if(!found){
+    // maybe id is actually a slug/name; try a search call and use first hit
+    try{
+      const r2 = await fetch(`${API_BASE}/search?keyword=${encodeURIComponent(id)}&page=1`);
+      if(r2.ok){
+        const s = await r2.json();
+        const first = Array.isArray(s) ? s[0] : (s.results && s.results[0]) || (s.data && s.data[0]);
+        if(first){
+          // attempt episodes by using returned id
+          const tryId = first.id || first.animeUrl || first.slug || first.url;
+          const r3 = await fetch(`${API_BASE}/episodes/${encodeURIComponent(tryId)}`);
+          if(r3.ok){
+            const ej = await r3.json();
+            if(ej && (ej.episodes || Array.isArray(ej))) found = { url: `${API_BASE}/episodes/${tryId}`, json: ej };
+          }
+          // populate basic info from 'first' if nothing else
+          if(!found){
+            found = { url: 'search-fallback', json: { title: first.name||first.title, image: first.img||first.image, description: first.synopsis||first.description||'', episodes: first.episodes || [] , animeUrl: first.animeUrl||first.url } };
+          }
+        }
+      }
+    }catch(e){}
+  }
+
+  if(!found){
+    modalContent.innerHTML = '<div class="error">Could not fetch details from the mirror. Try clicking the anime card again or open the anime page externally.</div>';
+    return;
+  }
+
+  const data = found.json;
+  // canonicalize fields
+  const title = data.title || data.name || data.animeTitle || (data.data && data.data.title) || id;
+  const image = data.img || data.image || data.poster || (data.data && data.data.image) || 'https://via.placeholder.com/300x420?text=No+Image';
+  const description = data.description || data.synopsis || (data.data && data.data.description) || '';
+  let episodes = data.episodes || data.items || data.data?.episodes || [];
+  if(episodes && typeof episodes === 'object' && !Array.isArray(episodes)) episodes = Object.values(episodes).flat();
+
+  // build episode list HTML (if available)
+  let episodesHtml = '';
+  if(Array.isArray(episodes) && episodes.length > 0){
+    episodesHtml = `<div style="margin-top:12px"><strong>Episodes</strong><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">` +
+      episodes.slice(0,40).map(ep => {
+        const epId = ep.episodeId || ep.id || ep.episodeUrl || ep.url || ep.episode || ep.episode_no || ep.episodeNo || JSON.stringify(ep);
+        const epLabel = ep.episodeNo || ep.episode || ep.episode_no || (ep.label||ep.title) || (typeof ep === 'string' ? ep : 'Ep');
+        return `<button class="watch-btn" style="padding:8px 12px;font-size:13px" onclick="playEpisode('${String(epId).replace(/'/g,'\\\'')}')">${escapeHtml(epLabel)}</button>`;
+      }).join('') +
+      `</div></div>`;
+  } else {
+    // maybe data has animeUrl
+    const link = data.animeUrl || data.url || data.anime || data.link || '';
+    episodesHtml = link ? `<div style="margin-top:12px"><a href="${link}" target="_blank" class="watch-btn" style="display:inline-block">Open on source</a></div>` : '<div style="margin-top:12px;color:rgba(255,255,255,.9)">No episode list available from this mirror.</div>';
+  }
+
+  modalContent.innerHTML = `
+    <div style="display:flex;gap:16px">
+      <img src="${image}" onerror="this.src='https://via.placeholder.com/300x420?text=No+Image'" style="width:220px;height:310px;object-fit:cover;border-radius:8px"/>
+      <div style="flex:1">
+        <h2 style="margin:0 0 8px 0">${escapeHtml(title)}</h2>
+        <div style="opacity:.95;font-size:.95rem">${escapeHtml(description || 'No description available.')}</div>
+        ${episodesHtml}
+      </div>
+    </div>
+    <div id="videoContainer" class="video-container"></div>
+  `;
+
+  console.debug('Used details URL:', found.url);
+}
+
+/* Play episode: tries endpoints that return direct sources.
+   Candidate endpoints vary by mirror. We try a few patterns.
+*/
+async function playEpisode(epId){
+  const container = document.getElementById('videoContainer');
+  container.innerHTML = '<div class="loading">Loading video source...</div>';
+
+  // candidate patterns — some mirrors expose episode stream URLs via /episode/{id} or /watch/{id}
+  const tries = [
+    `${API_BASE}/episode/${encodeURIComponent(epId)}`,
+    `${API_BASE}/watch/${encodeURIComponent(epId)}`,
+    `${API_BASE}/stream/${encodeURIComponent(epId)}`,
+    `${API_BASE}/download/${encodeURIComponent(epId)}`,
+  ];
+
+  for(const url of tries){
+    try{
+      const r = await fetch(url);
+      if(!r.ok) continue;
+      const json = await r.json();
+      // common shapes: { sources:[{file:...,url:...}] } or array of sources
+      if(Array.isArray(json) && json.length > 0){
+        // try to find file/url
+        const first = json[0];
+        const src = first.file || first.url || first.source || first.src;
+        if(src){
+          container.innerHTML = `<iframe src="${src}" allowfullscreen allow="autoplay; fullscreen"></iframe>`;
+          console.debug('Used stream URL:', url);
+          return;
+        }
+      }
+      if(json && json.sources && json.sources.length>0){
+        const s = json.sources[0].file || json.sources[0].url || json.sources[0].src;
+        if(s){
+          container.innerHTML = `<iframe src="${s}" allowfullscreen allow="autoplay; fullscreen"></iframe>`;
+          console.debug('Used stream URL:', url);
+          return;
+        }
+      }
+      // maybe json.url is direct
+      if(json && (json.url || typeof json === 'string')){
+        const s = json.url || json;
+        container.innerHTML = `<iframe src="${s}" allowfullscreen allow="autoplay; fullscreen"></iframe>`;
+        console.debug('Used stream URL (direct):', url);
+        return;
+      }
+    }catch(e){
+      // ignore and try next
+    }
+  }
+
+  container.innerHTML = '<div class="error">Could not load playable sources for this episode from the mirror. Click the episode link to open on source.</div>';
+  console.debug('Tried play endpoints:', tries);
+}
+
+function closeModal(){
+  document.getElementById('animeModal').classList.remove('active');
+  document.getElementById('modalContent').innerHTML = '';
+}
+
+/* Start */
+loadPopular();
+</script>
+</body>
+</html>
